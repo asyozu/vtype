@@ -1,0 +1,36 @@
+name: Build Windows x64
+
+on:
+  push:
+    branches: [ master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Generate date tag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = "v" + (Get-Date).ToUniversalTime().AddHours(7).ToString("yyyy.MM.dd-HHmm")
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Compile with GCC (-O3 -flto -nostdlib)
+        shell: cmd
+        run: |
+          gcc -O3 -march=x86-64-v2 -flto -s -mwindows -nostdlib -fno-ident -fno-unwind-tables -fno-asynchronous-unwind-tables -Wl,-e,entry src\main.c src\ime.c src\tray.c -o vtype.exe -lkernel32 -luser32 -lshell32
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.tag }}
+          files: vtype.exe

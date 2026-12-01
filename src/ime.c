@@ -236,24 +236,34 @@ static intptr_t find_tone_pos(const wchar_t *buf, size_t len) {
 }
 
 static void sync_vowels(int set_tone, wchar_t tone_key) {
-    for (size_t i = 0; i + 1 < g_cur.len; i++) {
-        uint16_t m0 = c_get(g_cur.buf[i]), m1 = c_get(g_cur.buf[i + 1]);
-        if (!(m0 & CM_VOWEL_MASK) || !(m1 & CM_VOWEL_MASK)) continue;
-        int r0 = CM_ROW(m0), r1 = CM_ROW(m1);
-        if (r0 == 10 && (r1 == 6 || r1 == 7)) g_cur.buf[i + 1] = V_MAKE(8, CM_TONE(m1), CM_UP(m1));
-        else if (r0 == 9 && r1 == 8 && (i + 2 < g_cur.len) && !(i > 0 && strip_all(g_cur.buf[i - 1]) == L'q'))
-            g_cur.buf[i] = V_MAKE(10, CM_TONE(m0), CM_UP(m0));
-    }
     int tone = set_tone;
+    uint16_t m0 = g_cur.len ? c_get(g_cur.buf[0]) : 0;
     for (size_t i = 0; i < g_cur.len; i++) {
-        uint16_t m = c_get(g_cur.buf[i]);
-        if (m & CM_VOWEL_MASK) {
-            int t = CM_TONE(m);
-            if (t) {
-                if (tone < 0) tone = t;
-                g_cur.buf[i] = V_MAKE(CM_ROW(m), 0, CM_UP(m));
+        uint16_t m1 = 0;
+        if (i + 1 < g_cur.len) {
+            m1 = c_get(g_cur.buf[i + 1]);
+            if ((m0 & CM_VOWEL_MASK) && (m1 & CM_VOWEL_MASK)) {
+                int r0 = CM_ROW(m0), r1 = CM_ROW(m1);
+                if (r0 == 10 && (r1 == 6 || r1 == 7)) {
+                    g_cur.buf[i + 1] = V_MAKE(8, CM_TONE(m1), CM_UP(m1));
+                    m1 = c_get(g_cur.buf[i + 1]);
+                } else if (r0 == 9 && r1 == 8 && i + 2 < g_cur.len &&
+                           !(i > 0 && strip_all(g_cur.buf[i - 1]) == L'q')) {
+                    g_cur.buf[i] = V_MAKE(10, CM_TONE(m0), CM_UP(m0));
+                    m0 = c_get(g_cur.buf[i]);
+                }
             }
         }
+
+        if (m0 & CM_VOWEL_MASK) {
+            int t = CM_TONE(m0);
+            if (t) {
+                if (tone < 0) tone = t;
+                g_cur.buf[i] = V_MAKE(CM_ROW(m0), 0, CM_UP(m0));
+            }
+        }
+
+        if (i + 1 < g_cur.len) m0 = m1;
     }
     if (tone > 0) {
         intptr_t pos = find_tone_pos(g_cur.buf, g_cur.len);
@@ -318,8 +328,9 @@ static bool apply_mod(int mod, wchar_t target, wchar_t key) {
 
         int original_row = original_vowel_row(mod, r);
         if (original_row >= 0) {
-            if (g_cur.len == 1 && r == 10 && strip_all(g_cur.ent[0].raw[0]) == L'w') {
-                g_cur.buf[0] = (m & CM_UPPER) ? L'W' : L'w';
+            if (r == 10 && g_cur.ent[i].rlen == 1 &&
+                to_lower(g_cur.ent[i].raw[0]) == L'w') {
+                g_cur.buf[i] = (m & CM_UPPER) ? L'W' : L'w';
                 g_cur.is_vn = false;
                 return true;
             }
@@ -496,9 +507,14 @@ void ime_finish_word(wchar_t delim) {
     if (g_cur.len > 0 && (!is_valid_vn(g_cur.buf, g_cur.len, true) || uppercase_acronym)) {
         wchar_t raw_buf[MAX_WORD * 3];
         size_t raw_len = 0;
-        for (size_t i = 0; i < g_cur.len; i++)
+        for (size_t i = 0; i < g_cur.len; i++) {
+            if (g_cur.ent[i].rlen == 0) {
+                raw_buf[raw_len++] = g_cur.buf[i];
+                continue;
+            }
             for (size_t j = 0; j < g_cur.ent[i].rlen && raw_len < MAX_WORD * 3; j++)
                 raw_buf[raw_len++] = g_cur.ent[i].raw[j];
+        }
         size_t cp = 0;
         while (cp < g_cur.len && cp < raw_len && g_cur.buf[cp] == raw_buf[cp]) cp++;
         if ((cp < g_cur.len || g_cur.len != raw_len) && ime_send_replace(g_cur.len - cp, raw_buf + cp, raw_len - cp)) {

@@ -149,13 +149,14 @@ static bool is_valid_vn(const wchar_t *buf, size_t len, bool complete) {
     if (v_len == 2) {
         uint8_t p2 = (uint8_t)((r0 << 4) | r1);
         if (has_qu && p2 == 0xB9) return f_len == 0;
-        static const uint64_t mid2[3]   = { 0x0200000000000000ULL, 0x0000000000080000ULL, 0x0008000002480000ULL };
+        static const uint64_t mid2[3]   = { 0x0200000000000000ULL, 0x0000000000080000ULL, 0x0008004002480000ULL };
         static const uint64_t mustf2[3] = { 0ULL, 0x0000000200100000ULL, 0x0010010000840000ULL };
         static const uint64_t optf2[3]  = { 0ULL, 0x0000004900000000ULL, 0x0000000008100000ULL };
         static const uint64_t valid2[3] = { 0x00400A0000000A60ULL, 0x0020006B02110200ULL, 0x0010032109B50020ULL };
         if (!complete && BIT192_HAS(mid2, p2)) return true;
         if (!BIT192_HAS(valid2, p2)) return false;
-        if (complete && f_len == 0 && BIT192_HAS(mustf2, p2)) return false;
+        if (!complete) return true;
+        if (f_len == 0 && BIT192_HAS(mustf2, p2)) return false;
         return f_len == 0 || BIT192_HAS(mustf2, p2) || BIT192_HAS(optf2, p2);
     }
 
@@ -169,7 +170,7 @@ static bool is_valid_vn(const wchar_t *buf, size_t len, bool complete) {
         case 0x9B4: case 0x9B9: case 0xA85: case 0xA89: case 0xB49: break;
         default: return false;
     }
-    return (p3 == 0x9B4) ? (!complete || f_len > 0) : (f_len == 0);
+    return !complete || ((p3 == 0x9B4) ? f_len > 0 : f_len == 0);
 }
 
 static inline HistEntry *hist_ptr(size_t idx) { return &g_hist[(g_hist_head + idx) & (MAX_HIST - 1)]; }
@@ -226,7 +227,11 @@ static intptr_t find_tone_pos(const wchar_t *buf, size_t len) {
     }
     if (vc == 0) return -1;
     if (mc >= 1) return (intptr_t)mp[mc == 1 ? 0 : 1];
-    if (vc == 2) return (intptr_t)((vp[1] < len - 1) ? vp[1] : vp[0]);
+    if (vc == 2) {
+        int r0 = CM_ROW(c_get(buf[vp[0]])), r1 = CM_ROW(c_get(buf[vp[1]]));
+        if (r0 == 9 && r1 == 8) return (intptr_t)vp[1];
+        return (intptr_t)((vp[1] < len - 1) ? vp[1] : vp[0]);
+    }
     return (intptr_t)vp[vc == 3 ? 1 : 0];
 }
 
@@ -260,10 +265,41 @@ static void sync_vowels(int set_tone, wchar_t tone_key) {
     }
 }
 
+static int modified_vowel_row(int mod, int row) {
+    if ((mod & 1) && (row == 0 || row == 1 || row == 3 || row == 6 || row == 8))
+        return row <= 1 ? 2 : (row == 3 ? 4 : 7);
+    if ((mod & 2) && (row == 6 || row == 7 || row == 9))
+        return row == 9 ? 10 : 8;
+    if ((mod & 4) && (row == 0 || row == 2)) return 1;
+    return -1;
+}
+
+static int original_vowel_row(int mod, int row) {
+    if (((mod & 1) && (row == 2 || row == 4 || row == 7)) ||
+        ((mod & 2) && (row == 8 || row == 10)) ||
+        ((mod & 4) && row == 1)) {
+        if (row == 2 || row == 1) return 0;
+        if (row == 4) return 3;
+        if (row == 7 || row == 8) return 6;
+        return 9;
+    }
+    return -1;
+}
+
+static bool is_single_vowel_before_coda(size_t idx) {
+    bool another_vowel = false, has_coda = false;
+    for (size_t i = 0; i < g_cur.len; i++) {
+        if (i == idx) continue;
+        if (is_vowel(g_cur.buf[i])) another_vowel = true;
+        else if (i > idx) has_coda = true;
+    }
+    return !another_vowel && has_coda;
+}
+
 static bool apply_mod(int mod, wchar_t target, wchar_t key) {
-    wchar_t   bak_buf[MAX_WORD];
+    wchar_t bak_buf[MAX_WORD];
     HistEntry bak_ent[MAX_WORD];
-    bool      backed_up = false;
+    bool backed_up = false;
 
     for (size_t i = g_cur.len; i-- > 0; ) {
         uint16_t m = c_get(g_cur.buf[i]);
@@ -271,39 +307,52 @@ static bool apply_mod(int mod, wchar_t target, wchar_t key) {
         int r = CM_ROW(m);
         if (target && g_plain_v[r] != target) continue;
 
-        if (((mod & 1) && (r == 2 || r == 4 || r == 7)) ||
-            ((mod & 2) && (r == 8 || r == 10)) ||
-            ((mod & 4) && r == 1)) {
+        if ((mod & 1) && target && is_single_vowel_before_coda(i)) continue;
+
+        if ((mod & 2) && r == 8 && i > 0 &&
+            CM_ROW(c_get(g_cur.buf[i - 1])) == 10 &&
+            g_cur.ent[i].rlen == 1 && to_lower(g_cur.ent[i].raw[0]) == L'o') {
+            if (g_cur.ent[i].rlen < 3) g_cur.ent[i].raw[g_cur.ent[i].rlen++] = key;
+            return true;
+        }
+
+        int original_row = original_vowel_row(mod, r);
+        if (original_row >= 0) {
             if (g_cur.len == 1 && r == 10 && strip_all(g_cur.ent[0].raw[0]) == L'w') {
                 g_cur.buf[0] = (m & CM_UPPER) ? L'W' : L'w';
                 g_cur.is_vn = false;
                 return true;
             }
-            int rev = (r == 2 || r == 1) ? 0 : (r == 4 ? 3 : ((r == 7 || r == 8) ? 6 : 9));
-            set_vrow(i, rev, 0);
+            set_vrow(i, original_row, 0);
             if ((r == 7 || r == 8) && i > 0 && CM_ROW(c_get(g_cur.buf[i - 1])) == 10) set_vrow(i - 1, 9, 0);
             if (r == 10 && i + 1 < g_cur.len && CM_ROW(c_get(g_cur.buf[i + 1])) == 8) set_vrow(i + 1, 6, 0);
             g_cur.is_vn = false;
             return false;
         }
 
-        int nr = ((mod & 1) && (r == 0 || r == 1 || r == 3 || r == 6 || r == 8)) ? (r <= 1 ? 2 : (r == 3 ? 4 : 7)) :
-                 ((mod & 2) && (r == 6 || r == 7 || r == 9)) ? (r == 9 ? 10 : 8) :
-                 ((mod & 4) && (r == 0 || r == 2)) ? 1 : -1;
+        int nr = modified_vowel_row(mod, r);
         if (nr < 0) continue;
 
         if (!backed_up) {
-            for (size_t k = 0; k < g_cur.len; k++) { bak_buf[k] = g_cur.buf[k]; bak_ent[k] = g_cur.ent[k]; }
+            for (size_t k = 0; k < g_cur.len; k++) {
+                bak_buf[k] = g_cur.buf[k];
+                bak_ent[k] = g_cur.ent[k];
+            }
             backed_up = true;
         }
 
         set_vrow(i, nr, key);
-        if (nr == 8 && i > 0 && CM_ROW(c_get(g_cur.buf[i - 1])) == 9 && !(i == 2 && strip_all(g_cur.buf[0]) == L'q'))
+        if (nr == 8 && i > 0 && i + 1 < g_cur.len &&
+            CM_ROW(c_get(g_cur.buf[i - 1])) == 9 &&
+            !(i == 2 && strip_all(g_cur.buf[0]) == L'q'))
             set_vrow(i - 1, 10, 0);
         sync_vowels(-1, 0);
         if (CM_ROW(c_get(g_cur.buf[i])) == nr && is_valid_vn(g_cur.buf, g_cur.len, false)) return true;
 
-        for (size_t k = 0; k < g_cur.len; k++) { g_cur.buf[k] = bak_buf[k]; g_cur.ent[k] = bak_ent[k]; }
+        for (size_t k = 0; k < g_cur.len; k++) {
+            g_cur.buf[k] = bak_buf[k];
+            g_cur.ent[k] = bak_ent[k];
+        }
     }
     return false;
 }
@@ -364,11 +413,16 @@ intptr_t ime_process(wchar_t ch, wchar_t *out, size_t *out_len) {
             }
         }
     } else if (mod > 0) {
-        if (g_cur.len == 0 && mod == 6) {
+        bool has_vowel = false;
+        if (mod == 6) {
+            for (size_t i = 0; i < g_cur.len; i++) {
+                if (is_vowel(g_cur.buf[i])) { has_vowel = true; break; }
+            }
+        }
+        if (mod == 6 && !has_vowel) {
             wchar_t u_ch = is_upper(ch) ? L'Ư' : L'ư';
-            g_cur.buf[0] = u_ch;
-            g_cur.ent[0] = (HistEntry){ u_ch, {ch, 0, 0}, 1 };
-            g_cur.len = 1;
+            g_cur.buf[g_cur.len] = u_ch;
+            g_cur.ent[g_cur.len++] = (HistEntry){ u_ch, {ch, 0, 0}, 1 };
             handled = true;
         } else {
             handled = apply_mod(mod, target, ch);
@@ -414,6 +468,11 @@ intptr_t ime_process(wchar_t ch, wchar_t *out, size_t *out_len) {
     size_t cp = 0;
     while (cp < prev && cp < g_cur.len && old_buf[cp] == g_cur.buf[cp]) cp++;
 
+    if (cp == prev && g_cur.len == prev && g_hist_len >= prev) {
+        size_t start = g_hist_len - prev;
+        for (size_t i = 0; i < prev; i++) *hist_ptr(start + i) = g_cur.ent[i];
+    }
+
     size_t drop = prev - cp;
     g_hist_len = (g_hist_len >= drop) ? (g_hist_len - drop) : 0;
     for (size_t i = cp; i < g_cur.len; i++) hist_push(g_cur.ent[i]);
@@ -426,7 +485,15 @@ intptr_t ime_process(wchar_t ch, wchar_t *out, size_t *out_len) {
 }
 
 void ime_finish_word(wchar_t delim) {
-    if (g_cur.len > 0 && !is_valid_vn(g_cur.buf, g_cur.len, true)) {
+    bool uppercase_acronym = false;
+    if (g_cur.len == 1 && is_upper(g_cur.buf[0]) && CM_TONE(c_get(g_cur.buf[0])) > 0 &&
+        g_cur.ent[0].rlen == 2 && is_upper(g_cur.ent[0].raw[0]) &&
+        is_upper(g_cur.ent[0].raw[1]) && g_hist_len > 1) {
+        size_t start = g_hist_len;
+        while (start > 0 && ime_is_word_char(hist_ptr(start - 1)->ch)) start--;
+        uppercase_acronym = start > 0 && hist_ptr(start - 1)->ch == L'/';
+    }
+    if (g_cur.len > 0 && (!is_valid_vn(g_cur.buf, g_cur.len, true) || uppercase_acronym)) {
         wchar_t raw_buf[MAX_WORD * 3];
         size_t raw_len = 0;
         for (size_t i = 0; i < g_cur.len; i++)

@@ -9,8 +9,13 @@
 build/
 bin/
 obj/
+tests/
 
 .vscode/
 .vs/
 *.swp
 *.swo
+
+__pycache__/
+*.py[cod]
+.pytest_cache/

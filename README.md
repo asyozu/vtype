@@ -13,4 +13,3 @@ Press `Win + R`, run `shell:startup`, and drop `vtype.exe` inside.
 ## Build
 ```bat
 gcc -O3 -march=native -flto -s -mwindows -nostdlib -fno-ident -fno-unwind-tables -fno-asynchronous-unwind-tables -Wl,-e,entry src\main.c src\ime.c src\tray.c -o vtype.exe -lkernel32 -luser32 -lshell32
-```

@@ -1,0 +1,135 @@
+name: Build Windows x64
+
+on:
+  push:
+    branches: [ master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Test IME engine (Telex)
+        shell: cmd
+        run: |
+          gcc -std=c11 -O2 -Wall -Wextra -Werror tests\ime_regression.c -o ime_regression.exe
+          if errorlevel 1 exit /b 1
+          ime_regression.exe
+          if errorlevel 1 exit /b 1
+
+      - name: Verify engine behavior fingerprint
+        shell: cmd
+        run: |
+          gcc -std=c11 -O3 -Wall -Wextra -Werror -DVTYPE_CHECK_VOWEL_CACHE tests\ime_trace.c -o ime_trace.exe
+          if errorlevel 1 exit /b 1
+          ime_trace.exe > ime_trace.txt
+          if errorlevel 1 exit /b 1
+          findstr /x /c:"8127247 key/state checks; trace abc882a082998e21" ime_trace.txt
+          if errorlevel 1 exit /b 1
+
+      - name: Verify Unicode and Windows input batch equivalence
+        shell: cmd
+        run: |
+          gcc -std=c11 -O3 -Wall -Wextra -Werror tests\ime_metadata_test.c -o ime_metadata_test.exe
+          if errorlevel 1 exit /b 1
+          ime_metadata_test.exe
+          if errorlevel 1 exit /b 1
+          gcc -std=c11 -O3 -Wall -Wextra -Werror tests\input_batch_test.c -o input_batch_test.exe
+          if errorlevel 1 exit /b 1
+          input_batch_test.exe
+          if errorlevel 1 exit /b 1
+          gcc -std=c11 -O3 -Wall -Wextra -Werror -DVTYPE_CHECK_VOWEL_CACHE tests\ime_trace_unicode.c -o ime_trace_unicode.exe
+          if errorlevel 1 exit /b 1
+          ime_trace_unicode.exe > ime_trace_unicode.txt
+          if errorlevel 1 exit /b 1
+          findstr /x /c:"2970000 key/state checks; trace 54ade7420eabc1a6" ime_trace_unicode.txt
+          if errorlevel 1 exit /b 1
+
+      - name: Verify optimized validator and hook event equivalence
+        shell: cmd
+        run: |
+          gcc -std=c11 -O3 -Wall -Wextra -Werror tests\ime_trace_validator.c -o ime_trace_validator.exe
+          if errorlevel 1 exit /b 1
+          ime_trace_validator.exe > ime_trace_validator.txt
+          if errorlevel 1 exit /b 1
+          findstr /x /c:"3000000 validator decisions; trace a2c1ceb11ed14338" ime_trace_validator.txt
+          if errorlevel 1 exit /b 1
+          gcc -std=c11 -O3 -Wall -Wextra -Werror -Itests/winmock tests\hook_trace.c -o hook_trace.exe
+          if errorlevel 1 exit /b 1
+          hook_trace.exe > hook_trace.txt
+          if errorlevel 1 exit /b 1
+          findstr /x /c:"502019 hook events; trace 163c1d9d46baf137; async=30051; next=468564; send=723; tray=33" hook_trace.txt
+          if errorlevel 1 exit /b 1
+
+      - name: Verify incremental validation and normalization
+        shell: cmd
+        run: |
+          gcc -std=c11 -O3 -Wall -Wextra -Werror tests\ime_fastpath_test.c -o ime_fastpath_test.exe
+          if errorlevel 1 exit /b 1
+          ime_fastpath_test.exe
+          if errorlevel 1 exit /b 1
+
+      - name: Verify V7 cached completion and two-vowel normalization
+        shell: cmd
+        run: |
+          gcc -std=c11 -O3 -Wall -Wextra -Werror tests\ime_v7_test.c -o ime_v7_test.exe
+          if errorlevel 1 exit /b 1
+          ime_v7_test.exe > ime_v7_test.txt
+          if errorlevel 1 exit /b 1
+          findstr /x /c:"3483648 normalization, 172302 completion checks; trace 25aa46ccec34acf0" ime_v7_test.txt
+          if errorlevel 1 exit /b 1
+
+      - name: Verify V8 closed-prefix incremental validation
+        shell: cmd
+        run: |
+          gcc -std=c11 -O3 -Wall -Wextra -Werror tests\ime_v8_test.c -o ime_v8_test.exe
+          if errorlevel 1 exit /b 1
+          ime_v8_test.exe
+          if errorlevel 1 exit /b 1
+
+      - name: Verify V9 keyboard fast paths and empty editing
+        shell: cmd
+        run: |
+          gcc -std=c11 -O3 -Wall -Wextra -Werror -Itests/winmock tests\hook_fastpath_test.c -o hook_fastpath_test.exe
+          if errorlevel 1 exit /b 1
+          hook_fastpath_test.exe > hook_fastpath_test.txt
+          if errorlevel 1 exit /b 1
+          findstr /x /c:"126529 fast-path hook events; trace e35c8d7ab853d2f0" hook_fastpath_test.txt
+          if errorlevel 1 exit /b 1
+
+      - name: Verify V10 overlapping raw rollback buffer
+        shell: cmd
+        run: |
+          gcc -std=c11 -O3 -Wall -Wextra -Werror tests\ime_v10_test.c -o ime_v10_test.exe
+          if errorlevel 1 exit /b 1
+          ime_v10_test.exe
+          if errorlevel 1 exit /b 1
+
+      - name: Generate date tag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = "v" + (Get-Date).ToUniversalTime().AddHours(7).ToString("yyyy.MM.dd-HHmm")
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Compile with GCC (-O3 -flto -nostdlib)
+        shell: cmd
+        env:
+          VTYPE_ARCH: x86-64-v2
+        run: |
+          call build.bat
+          if errorlevel 1 exit /b 1
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.tag }}
+          files: vtype.exe

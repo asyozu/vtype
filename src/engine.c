@@ -517,21 +517,9 @@ static inline bool is_shape_modifier(int mod) {
     return mod == SHAPE_CIRCUMFLEX || mod == SHAPE_W;
 }
 
-/* Callers supply a validated pre-key composition. Pending recovery
-   uses allow_incomplete_after_coda and skips this check entirely. */
+/* Identify a possible late shape key when an append was rejected. */
 static inline bool post_coda_row_matches(int row, int mod, wchar_t target) {
     return mod == SHAPE_CIRCUMFLEX ? g_plain_v[row] == target : shape_transition(mod, row) >= 0;
-}
-
-static bool is_post_coda_modifier(const wchar_t *buf, size_t len, uint32_t vowels,
-                                  int mod, wchar_t target) {
-    if (!is_shape_modifier(mod)) return false;
-    if (len == 0 || (vowels & (1u << (len - 1)))) return false;
-    for (uint32_t remaining = vowels; remaining; remaining &= remaining - 1) {
-        size_t i = (size_t)__builtin_ctz(remaining);
-        if (post_coda_row_matches(CM_ROW(c_get(buf[i])), mod, target)) return true;
-    }
-    return false;
 }
 
 /* One classification for shape and tone commands. Zero means literal. */
@@ -572,11 +560,9 @@ static bool pending_key_can_be_tone(wchar_t ch) {
 
 /* A successful ordinary modifier has already normalized and validated
    the word. Raw-only/special changes retain the original outer checks. */
-typedef enum { MOD_FAILED, MOD_SPECIAL, MOD_PREFIX, MOD_COMPLETE } ModResult;
-static ModResult apply_mod(int mod, wchar_t target, wchar_t key, bool allow_incomplete_after_coda,
+typedef enum { MOD_FAILED, MOD_SPECIAL, MOD_PREFIX } ModResult;
+static ModResult apply_mod(int mod, wchar_t target, wchar_t key, bool recovering_pending,
                       size_t history_start) {
-    bool complete = !allow_incomplete_after_coda &&
-                    is_post_coda_modifier(g_cur.buf, g_cur.len, g_cur.vowels, mod, target);
 
     for (uint32_t remaining = g_cur.vowels; remaining;) {
         size_t i = 31u - (unsigned)__builtin_clz(remaining);
@@ -622,16 +608,16 @@ static ModResult apply_mod(int mod, wchar_t target, wchar_t key, bool allow_inco
             CM_ROW(c_get(g_cur.buf[i - 1])) == 9 &&
             !(i == 2 && strip_all(g_cur.buf[0]) == L'q'))
             set_vrow(i - 1, 10, 0);
-        /* An ordinary single-vowel shape change keeps the same plain letter,
-           onset, coda and vowel position. Prefix validity is unchanged; for
-           complete words only the completion-specific rules need checking. */
-        if (!allow_incomplete_after_coda && !(g_cur.vowels & (g_cur.vowels - 1))) {
-            if (!complete || validate_complete_cached(g_cur.buf, g_cur.len, g_cur.vowels))
-                return complete ? MOD_COMPLETE : MOD_PREFIX;
+        /* Show a valid intermediate shape immediately, even after a coda.
+           A stop coda (c/ch/p/t) may still need a later acute or dot tone.
+           Full completion checks belong to ime_finish_word, not this key.
+           An ordinary single-vowel shape preserves prefix validity. */
+        if (!recovering_pending && !(g_cur.vowels & (g_cur.vowels - 1))) {
+            return MOD_PREFIX;
         } else {
             sync_vowels(-1, 0);
             if (CM_ROW(c_get(g_cur.buf[i])) == nr &&
-                is_valid_vn(g_cur.buf, g_cur.len, complete)) return complete ? MOD_COMPLETE : MOD_PREFIX;
+                is_valid_vn(g_cur.buf, g_cur.len, false)) return MOD_PREFIX;
         }
 
         restore_cur_entries(history_start, g_cur.len);

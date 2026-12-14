@@ -111,6 +111,24 @@ int main(void) {
     test(L"matr", L"matr");
     test(L"mats ", L"mát ");
     test(L"matj ", L"mạt ");
+    /* Assert the visible result BEFORE the tone key or delimiter.
+       A syntactically valid prefix need not be a completed syllable yet. */
+    test(L"mata", L"mât");
+    key(L's'); expect(L"mất");
+    test(L"batw", L"băt");
+    key(L's'); expect(L"bắt");
+    test(L"tiete", L"tiêt");
+    key(L's'); expect(L"tiết");
+    test(L"uocw", L"ươc");
+    key(L's'); expect(L"ước");
+    test(L"MATA", L"MÂT");
+    key(L'S'); expect(L"MẤT");
+    test(L"mata\bts", L"mất");
+    /* Still restore the exact original raw keys at an invalid boundary. */
+    test(L"mata ", L"mata ");
+    test(L"batw ", L"batw ");
+    test(L"tiete ", L"tiete ");
+    test(L"uocw ", L"uocw ");
     test(L"matas ", L"mất ");
     test(L"batws ", L"bắt ");
     test(L"mataq ", L"mataq ");
